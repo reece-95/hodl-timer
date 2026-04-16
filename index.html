@@ -207,21 +207,28 @@
                 const [year, month, day] = sellDate.split('-');
                 const formattedDate = `${day}-${month}-${year}`;
 
-                // 请求 API
-                const [currentRes, historyRes] = await Promise.all([
-                    fetch(`https://api.coingecko.com/api/v3/simple/price?ids=${token}&vs_currencies=usd`),
-                    fetch(`https://api.coingecko.com/api/v3/coins/${token}/history?date=${formattedDate}`)
-                ]);
-
-                if (!currentRes.ok || !historyRes.ok) throw new Error('API限流');
-
+                // 1. 先只获取当前最新价格（此接口极稳定，基本不限流）
+                const currentRes = await fetch(`https://api.coingecko.com/api/v3/simple/price?ids=${token}&vs_currencies=usd`);
+                if (!currentRes.ok) throw new Error('网络异常：获取当前最新价格失败');
                 const currentData = await currentRes.json();
-                const historyData = await historyRes.json();
-
                 const currentPriceVal = currentData[token].usd;
-                const historicalPriceVal = sellPriceInput ? parseFloat(sellPriceInput) : historyData.market_data?.current_price?.usd;
 
-                if (!historicalPriceVal) throw new Error('找不到历史价格，请手动输入卖出单价。');
+                let historicalPriceVal;
+
+                // 2. 核心修复逻辑：如果用户填了卖出价，直接用！跳过历史 API 请求
+                if (sellPriceInput && !isNaN(sellPriceInput)) {
+                    historicalPriceVal = parseFloat(sellPriceInput);
+                } else {
+                    // 3. 如果没填，才去请求历史价格（此接口易被限流）
+                    const historyRes = await fetch(`https://api.coingecko.com/api/v3/coins/${token}/history?date=${formattedDate}`);
+                    if (!historyRes.ok) throw new Error('API_LIMIT');
+                    const historyData = await historyRes.json();
+                    historicalPriceVal = historyData.market_data?.current_price?.usd;
+                }
+
+                if (!historicalPriceVal) {
+                    throw new Error('无法查到当天的历史价格，请手动输入卖出单价。');
+                }
 
                 const sellValue = amount * historicalPriceVal;
                 const currentValue = amount * currentPriceVal;
@@ -251,7 +258,12 @@
                 }
 
             } catch (err) {
-                errorMsg.textContent = '接口调用失败（可能请求太频繁），请稍后再试或手动输入历史价格。';
+                // 友好提示
+                if (err.message === 'API_LIMIT') {
+                    errorMsg.textContent = '免费 API 额度耗尽被限流，请直接在上方手动输入“卖出单价”即可绕过限制！';
+                } else {
+                    errorMsg.textContent = err.message;
+                }
                 errorMsg.classList.remove('hidden');
             } finally {
                 // 恢复按钮状态
